@@ -204,7 +204,9 @@ def update(cfg, wan_ip, record):
 
 
 def update_cloudflare_dns_record(cfg, dns_record):
-    cf_url = get_cloudflare_dns_record_url(cfg.zone_id, cfg.dns_record_id)
+    ip6 = ':' in dns_record[CF_DNS_RECORD_IP_FIELD]
+    record_id = cfg.ipv6_record_id if ip6 else cfg.ipv4_record_id
+    cf_url = get_cloudflare_dns_record_url(cfg.zone_id, record_id)
     cf_headers = get_cloudflare_auth_headers(cfg.key)
 
     # PATCH only the content field to avoid sending read-only metadata back to Cloudflare
@@ -213,7 +215,7 @@ def update_cloudflare_dns_record(cfg, dns_record):
     try:
         r.raise_for_status()
     except Exception as e:
-        raise RuntimeError(f'Unable to update Cloudflare DNS record for [zone_id: {cfg.zone_id}] [dns_record_id: {cfg.dns_record_id}].') from e
+        raise RuntimeError(f'Unable to update Cloudflare DNS record for [zone_id: {cfg.zone_id}] [dns_record_id: {record_id}].') from e
 
 
 def ensure_log_directory_exist(log_dir):
