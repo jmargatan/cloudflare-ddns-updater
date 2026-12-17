@@ -1,0 +1,11 @@
+[Unit]
+Description=Run cloudflare-ddns.service every 2 to 5 minutes, at random
+
+[Timer]
+OnBootSec=30s
+# A new random delay is picked for every run, so the gaps vary.
+OnUnitActiveSec=2min
+RandomizedDelaySec=3min
+
+[Install]
+WantedBy=timers.target

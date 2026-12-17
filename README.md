@@ -1,126 +1,79 @@
 Cloudflare Dynamic DNS (DDNS) Updater
 ===
 
-Periodically checks the WAN IP address of this device by calling [a WAN IP echo server](https://ipinfo.io/ip) and submit the change to the provided Cloudflare zone and DNS record, if necessary.
+Keeps one Cloudflare DNS A record pointed at this host's public IPv4 address.
 
-Cloudflare API:
-`https://api.cloudflare.com/client/v4/zones/:zone_id/dns_records/:dns_record_id`
+Every 2 to 5 minutes, at random, a systemd timer runs `cloudflare-ddns-update`, a plain bash and curl
+script, once:
 
-```
-$ ./cloudflare-ddns-updater.py -h
-usage: cloudflare-ddns-updater.py [-h] [--frequency MIN MAX]
-                                  [--log-dir LOG_DIR]
-                                  zone_id dns_record_id api_token
+1. It asks `https://1.1.1.1/cdn-cgi/trace` for this host's public IPv4 address. Asking by address keeps the
+   answer IPv4 even when the host has IPv6.
+2. It reads the record from the Cloudflare API.
+3. If the two differ, it updates the record's `content` with a `PATCH`.
 
-Periodically checks the WAN IP address of this device by calling
-a WAN IP echo server and submit the change to the provided Cloudflare
-zone and DNS record, if necessary. Cloudflare API:
-https://api.cloudflare.com/client/v4/zones/:zone_id/dns_records/:dns_record_id
+Every request has a time limit, and systemd stops any run after 90 seconds, so one stuck connection can't stop
+the updates. The script prints a line only when it changes the record. Errors make the run fail, and
+`systemctl --failed` shows that until the next good run.
 
-positional arguments:
-  zone_id              The Cloudflare Zone ID where the DNS record to be
-                       modified belongs to.
-  dns_record_id        The Cloudflare DNS Record ID to be modified when the
-                       WAN IP of this device changes.
-  api_token            The token of the API created by you to manipulate DNS
-                       addresses. This information will be sent as the
-                       Authorization header to Cloudflare API. If you don't
-                       have one yet, go to your Cloudflare dashboard and
-                       create an API token with the Edit zone DNS template to
-                       get your token.
+Needs `bash`, `curl` 7.76 or newer, and systemd.
 
-optional arguments:
-  -h, --help           show this help message and exit
-  --frequency MIN MAX  The minimum and maximum duration (in minutes) on how
-                       frequent this script should be executed. The script is
-                       designed to randomly execute within the provided range
-                       to avoid a uniform pattern. If not set, by default, the
-                       script runs every 10 minutes.
-  --log-dir LOG_DIR    The directory where log files will be generated. The
-                       log is rotated every midnight and kept for 7 days. If
-                       not set, by default, it will log to console.
-```
-
-# Example to run as a service on a Raspberry Pi
-
-## Create a shell script
+# Install
 
 ```shell
-vim.tiny /home/{username}/cloudflare-ddns-updater/update-ddns.sh
+git clone https://github.com/jmargatan/cloudflare-ddns-updater.git
+cd cloudflare-ddns-updater
+sudo ./install.sh
 ```
 
-Content:
+The first run creates `/etc/cloudflare-ddns.env` (root only, mode 600) and stops. Fill it in:
 
 ```shell
-#!/usr/bin/env bash
-/usr/bin/python3 /home/{username}/cloudflare-ddns-updater/cloudflare-ddns-updater.py {zone_id} {dns_record_id} {api_token} --log-dir /home/{username}/cloudflare-ddns-updater/log
+CF_API_TOKEN=...   # an API token that can edit DNS in the zone ("Edit zone DNS" template)
+CF_ZONE_ID=...     # on the zone's Overview page in the Cloudflare dashboard
+CF_RECORD_ID=...   # see below
 ```
 
-## Create a service
+To find the record ID:
 
 ```shell
-sudo vim.tiny /etc/systemd/system/cloudflare-ddns-updater.service
+curl -s -H "Authorization: Bearer $CF_API_TOKEN" \
+  "https://api.cloudflare.com/client/v4/zones/$CF_ZONE_ID/dns_records?name=home.example.com"
 ```
 
-Content:
+Then run `sudo ./install.sh` again. It does one update straight away, so a wrong token or ID shows up there,
+and then it enables the timer. Run the same command to install a newer version.
+
+# Check on it
 
 ```shell
-[Unit]
-Description=Update Cloudflare DNS record to point to this device's public IP.
-After=network-online.target
-
-[Service]
-ExecStart=/home/{username}/cloudflare-ddns-updater/update-ddns.sh
-
-[Install]
-WantedBy=multi-user.target
+systemctl list-timers cloudflare-ddns.timer   # when it last ran and runs next
+journalctl -u cloudflare-ddns                 # changes and errors
+sudo systemctl start cloudflare-ddns          # run it now
 ```
 
-## Register and enable
+# Upgrading from the Python version
 
-1. Reload `systemd` to pick it up
+The old version was one long-running Python process that slept 2 to 5 minutes between checks.
+`cloudflare-ddns-updater.service` ran a wrapper script that passed the zone ID, record ID and token as
+arguments. It had no request timeouts, so one stuck connection could stop its updates for days.
+
+1. Copy the three arguments from the wrapper script, in that order, into `/etc/cloudflare-ddns.env`.
+2. Stop the old service and remove it:
+
+   ```shell
+   sudo systemctl disable --now cloudflare-ddns-updater.service
+   sudo rm /etc/systemd/system/cloudflare-ddns-updater.service
+   ```
+
+3. Run `sudo ./install.sh`.
+4. Delete the wrapper script and the old `log/` directory. The wrapper holds the token.
+
+# Tests
 
 ```shell
-sudo systemctl daemon-reload
+bash test/run.sh
 ```
 
-2. Enable it to start on boot
-
-```shell
-sudo systemctl enable cloudflare-ddns-updater.service
-```
-
-
-3. Start it right now
-
-```shell
-sudo systemctl start cloudflare-ddns-updater.service
-```
-
-
-4. Check status
-
-```shell
-systemctl status cloudflare-ddns-updater.service
-```
-
-# Got issue?
-
-The easiest way to run this is by using [pipenv](https://github.com/pypa/pipenv). The installation steps on MacOS (with [Homebrew](https://brew.sh/)) is roughly:
-```
-$ brew install pipenv
-
-# Run this in the project directory, e.g. ~/cloudflare-ddns-updater/
-$ pipenv install
-```
-
-To run:
-```
-# Run this in the project directory, e.g. ~/cloudflare-ddns-updater/
-$ pipenv shell
-
-# Inside the shell, run the script.
-$ ./cloudflare-ddns-updater.py -h
-```
+The tests run the script against a fake `curl`, so they make no network calls.
 
 by James Margatan

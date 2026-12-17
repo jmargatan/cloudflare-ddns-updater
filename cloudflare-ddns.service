@@ -1,0 +1,11 @@
+[Unit]
+Description=Point a Cloudflare DNS record at this host's public IPv4 address
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/cloudflare-ddns.env
+ExecStart=/usr/local/bin/cloudflare-ddns-update
+TimeoutStartSec=90
+DynamicUser=yes
